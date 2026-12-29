@@ -3,9 +3,11 @@ package pl.schematicbuilder.bot;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
@@ -60,18 +62,37 @@ public final class Hands {
     }
 
     public double reach() {
-        return Math.min(4.5, mc.player.getBlockInteractionRange()) - 0.1;
+        // Zasięg podaje gra (w kreatywnym jest większy); zapas zostaje na ruch między celowaniem a kliknięciem.
+        double range = mc.player.getBlockInteractionRange();
+        return Aim.hover ? Math.min(5, range) - 0.35 : Math.min(4.5, range) - 0.1;
+    }
+
+    /** Ile ticków czekać na odsłonięcie bloku: w locie tylko dopóki postać jeszcze sunie. */
+    private int patience() {
+        if (!Aim.hover) return 6;
+        return body.slow() ? 1 : 25;
     }
 
     /** Czy oczy są już na wysokości, dla której liczono celowanie. */
     private boolean posture(boolean sneak) {
+        if (Aim.hover) return mc.player.isSneaking() == sneak;
         double eye = mc.player.getEyeY() - mc.player.getY();
-        return Math.abs(eye - (sneak ? Aim.SNEAK_EYE : Aim.STAND_EYE)) < 0.02;
+        return Math.abs(eye - Aim.eye(sneak)) < 0.02;
     }
 
     private BlockHitResult crosshair() {
         ClientPlayerEntity p = mc.player;
-        return Aim.ray(mc.world, p.getEyePos(), p.getYaw(), p.getPitch(), reach());
+        return Aim.ray(mc.world, p.getEyePos(), p.getYaw(), p.getPitch(), Math.min(5, p.getBlockInteractionRange()));
+    }
+
+    /** Czy celownik już teraz wskazuje miejsce, z którego powstanie właściwy blok. */
+    public boolean canClick(BlockPos target, BlockState wanted, Item item, boolean onSelf) {
+        ClientPlayerEntity p = mc.player;
+        BlockHitResult hit = crosshair();
+        if (hit.getType() != HitResult.Type.BLOCK) return false;
+        if (!p.isSneaking() && Aim.interactive(mc.world.getBlockState(hit.getBlockPos()))) return false;
+        BlockState made = Aim.predict(mc.world, target, wanted, new ItemStack(item), hit, p.getYaw(), p.getPitch(), p.isSneaking());
+        return made != null && Aim.improves(mc.world.getBlockState(target), made, wanted, onSelf);
     }
 
     public Result place(BlockPos target, BlockState wanted, Item item, boolean onSelf) {
@@ -81,10 +102,18 @@ public final class Hands {
         Result held = backpack.equip(item);
         if (held == Result.FAIL) return finish(held);
         ItemStack stack = held == Result.OK ? p.getMainHandStack() : new ItemStack(item);
+        if (Aim.hover && held == Result.OK && cooldown == 0) {
+            // W locie nie czekamy na wyhamowanie: jeśli celownik już teraz wskazuje dobre miejsce, klikamy.
+            BlockState now = mc.world.getBlockState(target);
+            if (canClick(target, wanted, item, onSelf)) {
+                click(crosshair());
+                if (mc.world.getBlockState(target) != now) return finish(Result.OK);
+            }
+        }
         Aim.Click click = Aim.place(mc.world, target, wanted, stack, p.getPos(), reach(), onSelf);
         if (click == null) {
-            body.stop(true);
-            return waited > 6 ? finish(Result.FAIL) : Result.BUSY;
+            body.stop(!Aim.hover);
+            return waited > patience() ? finish(Result.FAIL) : Result.BUSY;
         }
         body.stop(click.sneak());
         boolean aimed = body.look(click.yaw(), click.pitch());
@@ -114,10 +143,14 @@ public final class Hands {
         return finish(Result.OK);
     }
 
+    private int delay() {
+        return mc.player.getAbilities().creativeMode ? 1 : config.clickDelay;
+    }
+
     private void click(BlockHitResult hit) {
         mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
         mc.player.swingHand(Hand.MAIN_HAND);
-        cooldown = config.clickDelay;
+        cooldown = delay();
     }
 
     /** Słupek: w najwyższym punkcie skoku stawia blok pod stopami. */
@@ -155,19 +188,32 @@ public final class Hands {
         if (state.isAir() || !state.getFluidState().isEmpty() && state.isReplaceable()) return finish(Result.OK);
         if (waited > 600 || state.getHardness(mc.world, target) < 0) return finish(Result.FAIL);
         ClientPlayerEntity p = mc.player;
-        boolean sneak = !BlockPos.ofFloored(p.getX(), p.getY() - 0.3, p.getZ()).equals(target);
+        boolean sneak = !Aim.hover && !BlockPos.ofFloored(p.getX(), p.getY() - 0.3, p.getZ()).equals(target);
         body.stop(sneak);
         Aim.Click click = Aim.touch(mc.world, target, p.getPos(), reach(), sneak);
-        if (click == null) return waited > 6 && !breaking ? finish(Result.FAIL) : Result.BUSY;
+        if (click == null) return waited > patience() && !breaking ? finish(Result.FAIL) : Result.BUSY;
         int tool = p.getAbilities().creativeMode ? -1 : backpack.bestTool(state);
         if (tool >= 0 && backpack.hold(tool) != Result.OK) return Result.BUSY;
-        if (!body.look(click.yaw(), click.pitch()) || !posture(sneak) || cooldown > 0 && !breaking) return Result.BUSY;
         BlockHitResult hit = crosshair();
+        boolean onTarget = hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target);
+        boolean aimed = body.look(click.yaw(), click.pitch());
+        if (!aimed && !(Aim.hover && onTarget) || !posture(sneak) || cooldown > 0 && !breaking) return Result.BUSY;
         if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)) return Result.BUSY;
+        if (p.getAbilities().creativeMode) {
+            // W kreatywnym blok znika od jednego kliknięcia; mieczem nie da się tam kopać.
+            if (p.getMainHandStack().contains(DataComponentTypes.TOOL)) {
+                Item block = backpack.scaffold();
+                backpack.equip(block == null ? Items.DIRT : block);
+            }
+            mc.interactionManager.attackBlock(target, hit.getSide());
+            p.swingHand(Hand.MAIN_HAND);
+            cooldown = delay();
+            return mc.world.getBlockState(target).isAir() ? finish(Result.OK) : Result.BUSY;
+        }
         breaking = true;
         if (mc.interactionManager.updateBlockBreakingProgress(target, hit.getSide())) p.swingHand(Hand.MAIN_HAND);
         if (mc.world.getBlockState(target).isAir()) {
-            cooldown = config.clickDelay;
+            cooldown = delay();
             return finish(Result.OK);
         }
         return Result.BUSY;

@@ -38,10 +38,61 @@ public final class Body {
     public void stop(boolean sneak) {
         input().stop();
         input.sneak = sneak;
+        input.jump = sneak && Aim.hover; // skok i kucanie naraz znoszą się, więc lecąca postać nie opada
         mc.player.setSprinting(false);
     }
 
+    /** Utrzymuje kreatywny lot; true, gdy postać już leci. */
+    public boolean keepFlying() {
+        ClientPlayerEntity p = mc.player;
+        if (p.getAbilities().flying && !p.isOnGround()) return true;
+        if (p.isOnGround()) {
+            input().stop();
+            input.sneak = false;
+            input.jump = true;
+            return false;
+        }
+        p.getAbilities().flying = true;
+        p.sendAbilitiesUpdate();
+        return true;
+    }
+
+    /** O tyle przesuwa się w locie postać po jednym ticku trzymania klawisza, zanim sama wyhamuje. */
+    private static final double TAP = 0.53;
+
+    /**
+     * Leci do komórki zwykłymi klawiszami. W locie postać długo wytraca prędkość, więc liczy się nie to, gdzie jest,
+     * tylko gdzie się zatrzyma. Krótkie odległości składa z dwóch stuknięć pod kątem, bo jedno ma stałą długość.
+     * True, gdy po puszczeniu klawiszy postać stanie na miejscu.
+     */
+    public boolean fly(int cx, int cy, int cz) {
+        ClientPlayerEntity p = mc.player;
+        BotInput in = input();
+        in.stop();
+        in.sneak = false;
+        Vec3d v = p.getVelocity();
+        double ex = cx + 0.5 - p.getX() - v.x * 11.1, ez = cz + 0.5 - p.getZ() - v.z * 11.1, d = Math.sqrt(ex * ex + ez * ez);
+        if (d > 0.12) {
+            double turn = d > 2 * TAP || Math.abs(d - TAP) < 0.09 ? 0 : Math.toDegrees(Math.acos(d / (2 * TAP)));
+            float yaw = (float) (Math.toDegrees(Math.atan2(ez, ex)) - 90 + turn);
+            look(yaw, 25);
+            if (Math.abs(MathHelper.wrapDegrees(yaw - p.getYaw())) < 3) in.forward = 1;
+        }
+        in.sprint = in.forward > 0 && d > 3;
+        p.setSprinting(in.sprint);
+        double y = p.getY() + v.y * 2.5 - cy; // jedno stuknięcie w pionie to 0.375 kratki
+        in.jump = y < 0.01;
+        in.sneak = y > 0.4;
+        return d <= 0.12 && !in.jump && !in.sneak;
+    }
+
+    public boolean slow() {
+        Vec3d v = mc.player.getVelocity();
+        return v.x * v.x + v.y * v.y + v.z * v.z < 0.0009;
+    }
+
     public boolean still() {
+        if (Aim.hover) return true; // celownik i tak jest sprawdzany tuż przed kliknięciem
         Vec3d v = mc.player.getVelocity();
         return mc.player.isOnGround() && v.x * v.x + v.z * v.z < 0.0009;
     }

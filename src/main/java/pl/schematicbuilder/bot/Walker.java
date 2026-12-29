@@ -7,6 +7,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.Item;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import pl.schematicbuilder.BuildConfig;
 import pl.schematicbuilder.core.Grid;
 import pl.schematicbuilder.core.PathFinder;
@@ -25,7 +26,7 @@ public final class Walker {
     private final Consumer<BlockPos> scaffoldPlaced, dug;
     private final Supplier<WorldGrid> grid;
     private List<PathFinder.Step> path = List.of();
-    private int at, ticks, lost, arrived;
+    private int at, ticks, lost, arrived, slow, detour;
 
     public Walker(Body body, Hands hands, Backpack backpack, BuildConfig config, Supplier<WorldGrid> grid,
                   Consumer<BlockPos> scaffoldPlaced, Consumer<BlockPos> dug) {
@@ -41,7 +42,7 @@ public final class Walker {
     public void follow(List<PathFinder.Step> steps) {
         path = steps;
         at = 1;
-        ticks = lost = arrived = 0;
+        ticks = lost = arrived = slow = detour = 0;
         hands.reset();
     }
 
@@ -50,6 +51,7 @@ public final class Walker {
         ClientPlayerEntity p = mc.player;
         int y = (int) Math.floor(p.getY() + 0.2);
         BlockPos here = BlockPos.ofFloored(p.getX(), y + 0.5, p.getZ());
+        if (Aim.hover) return BlockPos.ofFloored(p.getX(), p.getY() + 0.05, p.getZ());
         Grid g = grid.get();
         if (PathFinder.standable(g, here.getX(), y, here.getZ())) return here;
         BlockPos best = here;
@@ -87,7 +89,46 @@ public final class Walker {
         return r == Hands.Result.FAIL ? r : Hands.Result.BUSY;
     }
 
+    private double distance(PathFinder.Step s) {
+        ClientPlayerEntity p = mc.player;
+        return Math.hypot(s.x() + 0.5 - p.getX(), s.z() + 0.5 - p.getZ());
+    }
+
+    private Hands.Result fly() {
+        if (path.isEmpty()) return Hands.Result.OK;
+        PathFinder.Step s = path.get(Math.min(at, path.size() - 1));
+        if (++ticks > 160) return Hands.Result.FAIL;
+        // Zaczepiła o narożnik: najpierw wyrównaj do środka komórki, z której leci, potem ruszaj dalej.
+        Vec3d v = mc.player.getVelocity();
+        slow = v.x * v.x + v.y * v.y + v.z * v.z < 0.0002 ? slow + 1 : 0;
+        if (slow > 4 && detour <= 0 && at > 0) detour = 14;
+        if (detour > 0 && at > 0 && s.move() != PathFinder.Move.DIG) {
+            PathFinder.Step back = path.get(Math.min(at, path.size() - 1) - 1);
+            if (--detour == 0) slow = -10;
+            if (body.fly(back.x(), back.y(), back.z())) detour = 0;
+            return Hands.Result.BUSY;
+        }
+        if (s.move() == PathFinder.Move.DIG) {
+            for (int dy = 1; dy >= 0; dy--) {
+                BlockPos b = new BlockPos(s.x(), s.y() + dy, s.z());
+                if (grid.get().cell(b.getX(), b.getY(), b.getZ()) != Grid.OPEN) return dig(b);
+            }
+        }
+        double up = mc.player.getY() - s.y();
+        boolean settled = body.fly(s.x(), s.y(), s.z());
+        boolean there = distance(s) < 0.25 && up > -0.05 && up < 0.45;
+        if (at >= path.size() - 1) { // wystarczy, że postać na pewno tu wyhamuje - ręce mogą już pracować
+            return there || settled ? Hands.Result.OK : Hands.Result.BUSY;
+        }
+        if (there) {
+            at++;
+            ticks = 0;
+        }
+        return Hands.Result.BUSY;
+    }
+
     public Hands.Result tick() {
+        if (Aim.hover) return fly();
         ClientPlayerEntity p = mc.player;
         if (at >= path.size()) {
             PathFinder.Step end = path.isEmpty() ? null : path.get(path.size() - 1);

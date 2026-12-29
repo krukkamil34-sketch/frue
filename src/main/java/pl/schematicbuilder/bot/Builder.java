@@ -86,6 +86,11 @@ public final class Builder {
     private final LinkedHashSet<String> problems = new LinkedHashSet<>();
     private int changes, changesAtRetry, rounds, rollbacks, placed, ticks, waitTicks;
     private final ArrayDeque<Long> pace = new ArrayDeque<>();
+    /** Zadanie wzięte w locie bez dolatywania - gdy blok zniknie z oczu, to nie jest nieudana próba. */
+    private boolean fromHere;
+    private int passing;
+    /** Do tego ticka bot chodzi zamiast latać: w miejscach o wysokości dwóch kratek lot jest zbyt nieprecyzyjny. */
+    private int walkUntil;
     private Task task;
     private PathFinder search;
     private ShulkerRun shulkers;
@@ -190,11 +195,12 @@ public final class Builder {
         home = mc.player.getBlockPos();
         gridTick = -1;
         rollbacks = 0;
-        if (mc.player.getAbilities().flying) {
+        if (mc.player.getAbilities().flying && !mayFly()) {
             mc.player.getAbilities().flying = false;
             mc.player.sendAbilitiesUpdate();
         }
-        body.turnSpeed = config.precise ? 25 : 60;
+        body.turnSpeed = mc.player.getAbilities().creativeMode ? 180 : config.precise ? 25 : 60;
+        walkUntil = 0;
         restartScan(); // świat mógł się zmienić, więc zawsze zaczynamy od sprawdzenia
         pauseOnLostFocus = mc.options.pauseOnLostFocus;
         mc.options.pauseOnLostFocus = false; // inaczej przełączenie okna zatrzymałoby budowę
@@ -223,6 +229,7 @@ public final class Builder {
 
     private void letGo() {
         hands.reset();
+        Aim.hover = false;
         body.release();
         step = Step.SELECT;
         task = null;
@@ -366,6 +373,17 @@ public final class Builder {
         ticks++;
         backpack.tick();
         hands.tick();
+        boolean wasFlying = Aim.hover;
+        Aim.hover = mayFly();
+        if (wasFlying && !Aim.hover && mc.player.getAbilities().flying) {
+            mc.player.getAbilities().flying = false;
+            mc.player.sendAbilitiesUpdate();
+        }
+        if (wasFlying != Aim.hover && step != Step.SELECT) { // zmiana trybu gry w trakcie - trasa jest nieaktualna
+            hands.reset();
+            step = Step.SELECT;
+            task = null;
+        }
         scan();
         if (ticks % (plan.raw.volume() > 2_000_000 ? 1200 : 200) == 0) save();
         if (phase == Phase.SCAN) {
@@ -397,12 +415,22 @@ public final class Builder {
             } else if (r == Hands.Result.OK) shulkers = null;
             return;
         }
-        switch (step) {
-            case SELECT -> select();
-            case PATH -> path();
-            case MOVE -> move();
-            case ACT -> act();
+        if (Aim.hover && !body.keepFlying()) return; // najpierw start z ziemi
+        // W kreatywnym kolejne etapy idą w tym samym ticku, żeby stawiać nawet jeden blok na tick.
+        for (int i = 0; i < (Aim.hover ? 4 : 1); i++) {
+            Step before = step;
+            switch (step) {
+                case SELECT -> select();
+                case PATH -> path();
+                case MOVE -> move();
+                case ACT -> act();
+            }
+            if (state != State.RUNNING || step == before) break;
         }
+    }
+
+    private boolean mayFly() {
+        return ticks >= walkUntil && config.creativeFly && mc.player.getAbilities().creativeMode && mc.player.getAbilities().allowFlying;
     }
 
     private WorldGrid grid() {
@@ -491,8 +519,25 @@ public final class Builder {
 
     private record Choice(BlockPos pos, double cost) {}
 
+    private Task nearby() {
+        if (phase != Phase.BUILD || !supports.isEmpty()) return null;
+        Vec3d me = mc.player.getPos();
+        int looked = 0;
+        for (long k : current) {
+            BlockPos p = BlockPos.fromLong(k);
+            if (p.getSquaredDistance(me) > 25 || !Aim.hasNeighbour(mc.world, p)) continue;
+            BlockState want = plan.wanted(p);
+            if (want == null || BlockRules.attached(want) || status(p, want) != Status.EMPTY || !backpack.has(BlockRules.item(want))) continue;
+            if (want.getBlock() instanceof FallingBlock && !Aim.clickable(mc.world, p.down())) continue;
+            Task t = new Task(p, Action.PLACE, want, BlockRules.item(want), false);
+            if (!blocksBody(t) && click(t, me) != null) return t;
+            if (++looked > 12) return null;
+        }
+        return null;
+    }
+
     private void select() {
-        body.stop(true);
+        body.stop(!Aim.hover);
         if (phase == Phase.CLEANUP) {
             selectCleanup();
             return;
@@ -544,6 +589,7 @@ public final class Builder {
         // Najpierw to, co da się zrobić bez ruszania się z miejsca.
         for (Task t : tasks) {
             if (!blocksBody(t) && click(t, mc.player.getPos()) != null) {
+                fromHere = Aim.hover;
                 task = t;
                 step = Step.ACT;
                 return;
@@ -822,6 +868,7 @@ public final class Builder {
             secondChance = true;
             abandoned.clear();
             tries.clear();
+            walkUntil = Aim.hover ? ticks + 1200 : 0;
             supportTries.clear();
             badStands.clear();
         }
@@ -883,6 +930,7 @@ public final class Builder {
 
     /** Czy zniszczenie bloku zrzuciłoby postać z wysokości: to jedyna podłoga, a pod nią długo pusto. */
     private boolean dropUnder(BlockPos p, Vec3d feet) {
+        if (Aim.hover) return false;
         boolean standing = false;
         for (double dx = -0.25; dx <= 0.25; dx += 0.5) for (double dz = -0.25; dz <= 0.25; dz += 0.5) {
             BlockPos under = BlockPos.ofFloored(feet.x + dx, feet.y - 0.3, feet.z + dz);
@@ -909,6 +957,14 @@ public final class Builder {
         for (int dy = -5; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) for (int dz = -4; dz <= 4; dz++) {
             if (solid && dx == 0 && dz == 0 && dy <= 0 && dy >= -2) continue; // stałby w stawianym bloku
             BlockPos s = t.pos.add(dx, dy, dz);
+            if (Aim.hover) {
+                if (!PathFinder.flyable(g, s.getX(), s.getY(), s.getZ())) continue;
+                // Najlepiej wisieć 2-3 kratki nad warstwą: stamtąd widać najwięcej miejsc naraz.
+                double off = Math.abs(dy - 2) * 1.2 + (Math.abs(dx) + Math.abs(dz) < 2 && dy < 1 ? 3 : 0);
+                stands.add(new Choice(s, Math.sqrt(s.getSquaredDistance(me)) * 0.4 + off + (roofed(s) ? 3 : 0)
+                        + (g.cell(s.getX(), s.getY() + 2, s.getZ()) == Grid.OPEN ? 0 : 5)));
+                continue;
+            }
             if (!PathFinder.fits(g, s.getX(), s.getY(), s.getZ())) continue;
             byte cell = g.cell(s.getX(), s.getY(), s.getZ());
             if (cell == Grid.CLIMB || cell == Grid.DOOR) continue; // z drabiny i z progu nie da się pewnie celować
@@ -924,15 +980,17 @@ public final class Builder {
         for (Choice c : stands) {
             BlockPos s = c.pos;
             if (bad.contains(PathFinder.key(s.getX(), s.getY(), s.getZ()))) continue;
-            Vec3d feet = new Vec3d(s.getX() + 0.5, g.feetY(s.getX(), s.getY(), s.getZ()), s.getZ() + 0.5);
+            double y = Aim.hover ? s.getY() + 0.2 : g.feetY(s.getX(), s.getY(), s.getZ());
+            Vec3d feet = new Vec3d(s.getX() + 0.5, y, s.getZ() + 0.5);
             if (click(t, feet) != null) goals.add(PathFinder.key(s.getX(), s.getY(), s.getZ()));
-            if (goals.size() >= 14 || !goals.isEmpty() && System.nanoTime() > limit) break;
+            if (goals.size() >= (Aim.hover ? 2 : 14) || !goals.isEmpty() && System.nanoTime() > limit) break;
         }
         if (goals.isEmpty()) {
             badStands.remove(t.pos.asLong()); // gdy otoczenie się zmieni, każde miejsce dostanie nową szansę
             return false;
         }
         task = t;
+        fromHere = false;
         begin(goals, t.pos);
         return true;
     }
@@ -947,7 +1005,7 @@ public final class Builder {
         BlockPos from = walker.foot();
         WorldGrid g = grid();
         g.reserved = task != null && task.action == Action.PLACE ? task.pos : null;
-        search = new PathFinder(g, from.getX(), from.getY(), from.getZ(), goals, near.getX(), near.getY(), near.getZ(), 40_000, 3);
+        search = new PathFinder(g, from.getX(), from.getY(), from.getZ(), goals, near.getX(), near.getY(), near.getZ(), Aim.hover ? 12_000 : 40_000, 3, Aim.hover);
         step = Step.PATH;
     }
 
@@ -957,7 +1015,7 @@ public final class Builder {
     }
 
     private void path() {
-        body.stop(true);
+        body.stop(!Aim.hover);
         long limit = System.nanoTime() + 4_000_000L;
         PathFinder.Status s;
         do s = search.advance(80); while (s == PathFinder.Status.RUNNING && System.nanoTime() < limit);
@@ -991,6 +1049,7 @@ public final class Builder {
             return;
         }
         int n = tries.merge(t.pos.asLong(), 1, Integer::sum);
+        if (Aim.hover && n >= 2) walkUntil = ticks + 500;
         if (t.scaffold && phase == Phase.CLEANUP) retryLater(t.pos.asLong());
         if (t.scaffold) return; // pętle rusztowań same pilnują liczby prób
         if (phase == Phase.CLEAR) {
@@ -1002,14 +1061,30 @@ public final class Builder {
     // ---------------------------------------------------------------- praca
 
     private void act() {
+        if (Aim.hover && !fromHere && task.action == Action.PLACE && !body.slow() && click(task, mc.player.getPos()) == null) {
+            // Postać jeszcze sunie do celu, więc po drodze stawia to, co akurat ma w zasięgu.
+            Task near = nearby();
+            if (near != null) {
+                hands.reset();
+                task = near;
+                fromHere = true;
+            }
+        }
         Task t = task;
         Hands.Result r = switch (t.action) {
-            case PLACE, STACK -> hands.place(t.pos, t.wanted, t.item, t.action == Action.STACK);
+            case PLACE, STACK -> fromHere && click(t, mc.player.getPos()) == null && !hands.canClick(t.pos, t.wanted, t.item, t.action == Action.STACK)
+                    ? Hands.Result.FAIL : hands.place(t.pos, t.wanted, t.item, t.action == Action.STACK);
             case USE -> hands.use(t.pos);
             case BREAK -> dropUnder(t.pos, mc.player.getPos()) ? Hands.Result.FAIL : hands.breakBlock(t.pos);
         };
         if (r == Hands.Result.BUSY) return;
         if (r == Hands.Result.FAIL) hands.reset();
+        if (r == Hands.Result.FAIL && fromHere && ++passing % 5 != 0) {
+            step = Step.SELECT;
+            task = null;
+            return;
+        }
+        if (r == Hands.Result.OK) passing = 0;
         long k = t.pos.asLong();
         step = Step.SELECT;
         task = null;

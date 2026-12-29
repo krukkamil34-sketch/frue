@@ -93,8 +93,7 @@ public final class Backpack {
             mc.interactionManager.clickCreativeStack(stack, 36 + slot);
             ownSlots.put(slot, item);
             inv().selectedSlot = slot;
-            cooldown = 2;
-            return Hands.Result.BUSY;
+            return Hands.Result.OK;
         }
         return at < 0 ? Hands.Result.FAIL : hold(at);
     }
@@ -104,6 +103,7 @@ public final class Backpack {
         if (slot < 9) {
             if (inv().selectedSlot == slot) return Hands.Result.OK;
             inv().selectedSlot = slot;
+            if (creative()) return Hands.Result.OK;
             cooldown = 1;
             return Hands.Result.BUSY;
         }

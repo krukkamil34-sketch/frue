@@ -27,6 +27,8 @@ public final class BuildConfig {
     public boolean useShulkers = true;
     /** Czy w trybie kreatywnym brać brakujące bloki z ekwipunku kreatywnego. */
     public boolean creativeRefill = true;
+    /** Czy w trybie kreatywnym bot ma latać i budować bez kucania. */
+    public boolean creativeFly = true;
     public int maxDistance = 48;
     public String scaffoldBlock = "minecraft:dirt";
     public List<String> skipBlocks = new ArrayList<>();

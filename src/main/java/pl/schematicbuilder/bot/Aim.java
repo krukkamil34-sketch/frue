@@ -39,7 +39,14 @@ public final class Aim {
     public static final double STAND_EYE = 1.62, SNEAK_EYE = 1.27;
     private static final double[][] POINTS = {{.5, .5}, {.5, .2}, {.5, .8}, {.2, .5}, {.8, .5}, {.2, .2}, {.8, .2}, {.2, .8}, {.8, .8}};
 
+    /** Postać wisi w powietrzu: wtedy klawisz skradania nie obniża oczu, a skradać się zwykle nie trzeba. */
+    public static boolean hover;
+
     private Aim() {}
+
+    public static double eye(boolean sneak) {
+        return sneak && !hover ? SNEAK_EYE : STAND_EYE;
+    }
 
     /** Kontekst stawiania liczony dla dowolnego miejsca i kierunku patrzenia, bez ruszania gracza. */
     private static final class Context extends ItemPlacementContext {
@@ -150,6 +157,11 @@ public final class Aim {
             // Połówki podwójnej skrzyni łączą się same tylko bez skradania.
             return place(world, target, wanted, stack, feet, reach, onSelf, false);
         }
+        if (hover) {
+            Click c = place(world, target, wanted, stack, feet, reach, onSelf, false);
+            // Kucnięcie na moment tylko wtedy, gdy oprzeć się można wyłącznie o skrzynię, stół itp.
+            return c != null || noSneak && onSelf ? c : place(world, target, wanted, stack, feet, reach, onSelf, true);
+        }
         // Skradanie chroni przed spadnięciem i przed otwarciem klikniętej skrzyni.
         Click c = noSneak && onSelf ? null : place(world, target, wanted, stack, feet, reach, onSelf, true);
         if (c == null && (noSneak || wanted.getBlock() instanceof AbstractChestBlock)) {
@@ -160,7 +172,7 @@ public final class Aim {
 
     private static Click place(World world, BlockPos target, BlockState wanted, ItemStack stack, Vec3d feet,
                                double reach, boolean onSelf, boolean sneak) {
-        Vec3d eye = feet.add(0, sneak ? SNEAK_EYE : STAND_EYE, 0);
+        Vec3d eye = feet.add(0, eye(sneak), 0);
         BlockState now = world.getBlockState(target);
         for (Direction d : Direction.values()) {
             BlockPos n = onSelf ? target : target.offset(d);
@@ -187,7 +199,7 @@ public final class Aim {
         return null;
     }
 
-    private static boolean interactive(BlockState s) {
+    static boolean interactive(BlockState s) {
         return s.hasBlockEntity() || s.isOf(Blocks.CRAFTING_TABLE) || s.contains(net.minecraft.state.property.Properties.OPEN)
                 || s.getBlock() instanceof net.minecraft.block.AnvilBlock;
     }
@@ -213,7 +225,7 @@ public final class Aim {
     public static Click touch(World world, BlockPos target, Vec3d feet, double reach, boolean sneak) {
         VoxelShape shape = world.getBlockState(target).getOutlineShape(world, target);
         if (shape.isEmpty()) return null;
-        Vec3d eye = feet.add(0, sneak ? SNEAK_EYE : STAND_EYE, 0);
+        Vec3d eye = feet.add(0, eye(sneak), 0);
         Box box = shape.getBoundingBox();
         for (Direction side : Direction.values()) {
             for (double[] uv : POINTS) {

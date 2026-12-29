@@ -45,6 +45,13 @@ bot najpierw sprawdzi, co już stoi.
 - Gdy zabraknie materiału, sięga do shulkerów w ekwipunku, a jeśli i tam nie ma, czeka, aż go uzupełnisz.
 - Zatrzymuje się przy niskim zdrowiu, śmierci, zmianie wymiaru i gdy serwer cofa stawiane bloki.
 
+## Tryb kreatywny
+
+- Bot lata, nie kuca i stawia nawet jeden blok na tick. Kucnie na moment tylko wtedy, gdy blok da się oprzeć wyłącznie
+  o skrzynię lub stół, bo inaczej by je otworzył.
+- W ciasnych miejscach (dwie kratki wysokości) na chwilę schodzi na nogi.
+- Ustawienia „Tryb” i „Klik co” dotyczą wtedy tylko survivalu. Lot wyłączysz opcją „Lot w kreatywnym”.
+
 ## Czego nie zrobi
 
 - Nie wylewa wody ani lawy, nie orze ziemi, nie sadzi kwiatów w doniczkach. Wypisuje to w **Problemy**.

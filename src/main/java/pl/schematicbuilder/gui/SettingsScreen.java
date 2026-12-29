@@ -28,6 +28,7 @@ public final class SettingsScreen extends PanelScreen {
         option(x, y += 22, w, () -> "Kreatywny ekwipunek: " + yes(c.creativeRefill), () -> c.creativeRefill = !c.creativeRefill);
         option(x2, y, w, () -> "Dystans od budowy: " + c.maxDistance, () -> c.maxDistance = c.maxDistance >= 128 ? 16 : c.maxDistance + 16);
         button("Pomijane bloki...", x, y + 22, w, () -> client.setScreen(new SkipScreen(this)));
+        option(x2, y + 22, w, () -> "Lot w kreatywnym: " + yes(c.creativeFly), () -> c.creativeFly = !c.creativeFly);
         scaffold = new TextFieldWidget(textRenderer, x2, y + 58, w, 18, Text.literal(""));
         scaffold.setMaxLength(80);
         scaffold.setText(c.scaffoldBlock);

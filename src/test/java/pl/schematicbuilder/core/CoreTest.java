@@ -242,6 +242,20 @@ public class CoreTest {
     }
 
     @Test
+    public void flightGoesOverWallInStraightLines() {
+        World w = new World();
+        for (int z = -40; z <= 40; z++) for (int y = 0; y < 6; y++) w.set(3, y, z, Grid.FULL);
+        PathFinder p = new PathFinder(w, 0, 0, 0, Set.of(PathFinder.key(6, 2, 0)), 6, 2, 0, 20_000, 3, true);
+        PathFinder.Status s;
+        do s = p.advance(500); while (s == PathFinder.Status.RUNNING);
+        assertEquals(PathFinder.Status.FOUND, s);
+        List<PathFinder.Step> path = p.path();
+        assertTrue(path.size() < 9);
+        for (PathFinder.Step t : path) assertTrue(PathFinder.flyable(w, t.x(), t.y(), t.z()));
+        assertTrue(path.stream().anyMatch(t -> t.y() >= 6));
+    }
+
+    @Test
     public void supportChainReachesGround() {
         SupportFinder.Cells c = new SupportFinder.Cells() {
             public boolean solid(int x, int y, int z) { return y < 0; }
